@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+from clamav_module import action, restore
+
+action(lambda: restore(clone=True))

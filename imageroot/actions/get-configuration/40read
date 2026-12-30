@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+import json
+
+from clamav_module import action, configuration
+
+action(lambda: print(json.dumps(configuration())))

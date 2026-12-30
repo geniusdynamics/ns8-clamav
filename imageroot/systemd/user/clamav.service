@@ -1,0 +1,18 @@
+[Unit]
+Description=Private ClamAV scan gateway
+ConditionPathExists=%S/state/policy.json
+Wants=clamd.service
+After=clamd.service
+
+[Service]
+WorkingDirectory=%S/state
+UMask=0077
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=6
+MemoryMax=128M
+NoNewPrivileges=yes
+ExecStart=/usr/local/bin/runagent scanner-gateway
+
+[Install]
+WantedBy=default.target

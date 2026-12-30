@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+import json
+import sys
+
+from clamav_module import action, removed_consumer
+
+action(lambda: removed_consumer(json.load(sys.stdin)))

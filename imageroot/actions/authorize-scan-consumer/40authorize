@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+import json
+import sys
+
+from clamav_module import action, authorize
+
+# Do not use schema errors that could echo a malformed verifier into the
+# journal. The handler validates all fields without including their values.
+action(lambda: authorize(json.load(sys.stdin)))

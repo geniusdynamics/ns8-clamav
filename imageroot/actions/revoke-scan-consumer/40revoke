@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+import json
+import sys
+
+from clamav_module import action, revoke
+
+action(lambda: revoke(json.load(sys.stdin)))

@@ -1,0 +1,20 @@
+[Unit]
+Description=ClamAV Unix socket engine
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%S/state
+EnvironmentFile=%S/state/environment
+Environment=PODMAN_SYSTEMD_UNIT=%n
+UMask=0077
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=15
+StandardOutput=null
+StandardError=null
+ExecStart=/usr/local/bin/runagent scanner-engine clamd
+ExecStop=/usr/bin/podman stop --ignore -t 5 scanner-clamd
+ExecStopPost=/usr/bin/podman rm --ignore -f scanner-clamd
+
+[Install]
+WantedBy=default.target

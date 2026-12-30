@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+import asyncio
+from pathlib import Path
+import sys
+
+from clamav_scanner import Gateway, read_json
+
+if __name__ == "__main__":
+    state = Path.cwd()
+    try:
+        asyncio.run(Gateway(state, read_json(state / "policy.json", {})).serve())
+    except (OSError, ValueError, KeyError):
+        print("ClamAV HTTPS gateway could not start or stopped unexpectedly", file=sys.stderr)
+        sys.exit(1)
