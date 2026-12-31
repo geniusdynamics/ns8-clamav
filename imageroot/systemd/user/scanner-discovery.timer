@@ -1,0 +1,9 @@
+[Unit]
+Description=Reconcile missed NS8 scanner discovery events
+
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

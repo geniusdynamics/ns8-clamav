@@ -1,0 +1,9 @@
+[Unit]
+Description=Reconcile private ClamAV service discovery
+
+[Service]
+Type=oneshot
+WorkingDirectory=%S/state
+UMask=0077
+TimeoutStartSec=90
+ExecStart=/usr/local/bin/runagent scanner-discovery

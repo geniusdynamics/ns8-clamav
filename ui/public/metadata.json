@@ -1,19 +1,18 @@
 {
-  "name": "kickstart",
+  "name": "ClamAV",
   "description": {
-    "en": "My kickstart module"
+    "en": "Private, authenticated malware scanner for NS8 mail providers"
   },
-  "categories": [],
+  "categories": ["mail"],
   "authors": [
     {
-      "name": "Name Surname",
-      "email": "author@yourmail.org"
+      "name": "Genius Dynamics"
     }
   ],
   "docs": {
-    "documentation_url": "https://docs.kickstart.com/",
-    "bug_url": "https://github.com/NethServer/dev",
-    "code_url": "https://github.com/author/ns8-kickstart"
+    "documentation_url": "https://github.com/geniusdynamics/ns8-clamav/blob/main/README.md",
+    "bug_url": "https://github.com/geniusdynamics/ns8-clamav/issues",
+    "code_url": "https://github.com/geniusdynamics/ns8-clamav"
   },
-  "source": "ghcr.io/nethserver/kickstart"
+  "source": "ghcr.io/geniusdynamics/clamav"
 }

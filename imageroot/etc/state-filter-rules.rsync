@@ -1,0 +1,9 @@
+- /state/grants.json
+- /state/policy.json
+- /state/tls/
+- /state/incoming-tls/
+- /state/definitions/
+- /state/socket/
+- /state/scanner.lock
+- /state/scanner-health.json
+- /state/freshclam-status.json
