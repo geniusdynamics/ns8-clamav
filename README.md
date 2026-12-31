@@ -75,12 +75,12 @@ revocation is safe.
 
 ## Back up, restore, move and remove
 
-- NS8 backups include intended policy, owner-only TLS, and optional
+- NS8 backups include intended consumer links, policy, owner-only TLS, and optional
   administrator-managed signatures in `state/local-signatures`. Use
   `.ndb`, `.hdb`, `.hsb`, or `.ldb` (up to 1 MiB per file), then restart
   `clamd.service`. Backups exclude grants, downloaded definitions, caches
   and scanner health. Protect access to the encrypted backup repository.
-- Restore always requires grants to be reauthorized. The original TLS
+- Restore shows intended consumer links but always requires grants to be reauthorized. The original TLS
   material and policy are usable when the identity still matches the
   destination WireGuard address; otherwise stage new TLS and configure
   before the destination advertises. FreshClam rebuilds official definitions.

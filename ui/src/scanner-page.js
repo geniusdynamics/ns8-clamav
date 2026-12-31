@@ -54,7 +54,9 @@ export default {
             this.$set(
               this.fieldErrors,
               parameter,
-              this.$te(key) ? this.$t(key) : this.$t("error.validation_error")
+              this.$te(key, "en")
+                ? this.$t(key)
+                : this.$t("error.validation_error")
             );
           }
           this.taskError =

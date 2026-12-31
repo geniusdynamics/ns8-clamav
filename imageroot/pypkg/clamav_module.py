@@ -24,6 +24,8 @@ from clamav_scanner import (
 STATE = Path(os.environ["AGENT_STATE_DIR"])
 POLICY = STATE / "policy.json"
 GRANTS = STATE / "grants.json"
+BACKUP_LINKS = STATE / "scanner-backup-links.json"
+PENDING_LINKS = STATE / "scanner-pending-links.json"
 TLS = STATE / "tls"
 INCOMING = STATE / "incoming-tls"
 AGENT_ID = os.environ["AGENT_ID"]
@@ -50,6 +52,18 @@ class ConfigurationError(Exception):
 def lock():
     with (STATE / "scanner.lock").open("ab") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def lock_backup():
+    # Share the core's module-backup lock. Otherwise TLS rotation could
+    # remove the old bundle while Restic still reads the previous policy.
+    with (STATE / ".module-backup.lock").open("ab") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ConfigurationError("action", "backup_in_progress") from None
         yield
 
 
@@ -179,7 +193,7 @@ def install_material(settings, previous, use_staged):
 
 def configure(data):
     require_operator()
-    with lock(), redis() as rdb:
+    with lock_backup(), lock(), redis() as rdb:
         previous = read_json(POLICY, {})
         settings = DEFAULTS | previous | {key: data[key] for key in DEFAULTS if key in data}
         settings.update(mesh_settings(rdb))
@@ -274,7 +288,7 @@ def authorize(data):
     if not isinstance(verifier, str) or not VERIFIER.fullmatch(verifier):
         raise ConfigurationError("token_sha256", "invalid_verifier")
     with lock(), redis() as rdb:
-        if not rdb.hexists("cluster/module_node", module) or rdb.hget(f"module/{module}/environment", "MODULE_UUID") != uuid:
+        if not rdb.hexists("cluster/module_node", module) or rdb.hget("cluster/module_uuid", module) != uuid:
             raise ConfigurationError("consumer_module_uuid", "unknown_consumer")
         grants = read_json(GRANTS, {})
         if uuid not in grants and len(grants) >= MAX_CONSUMERS:
@@ -282,18 +296,39 @@ def authorize(data):
         # Reject accidental token reuse across two consumer identities.
         if any(grant["verifier"] == verifier for key, grant in grants.items() if key != uuid):
             raise ConfigurationError("token_sha256", "verifier_in_use")
-        if grants.get(uuid, {}).get("verifier") == verifier:
-            return
-        grants[uuid] = {"module_id": module, "verifier": verifier, "changed_at": int(time.time())}
-        write_json(GRANTS, grants)
+        current = grants.get(uuid, {})
+        if current.get("verifier") != verifier or current.get("module_id") != module:
+            grants[uuid] = {"module_id": module, "verifier": verifier, "changed_at": int(time.time())}
+            write_json(GRANTS, grants)
+        forget_pending(uuid)
 
 
 def revoke(data):
     require_operator()
     with lock():
         grants = read_json(GRANTS, {})
-        if grants.pop(data["consumer_module_uuid"], None) is not None:
+        uuid = data["consumer_module_uuid"]
+        if grants.pop(uuid, None) is not None:
             write_json(GRANTS, grants)
+        forget_pending(uuid)
+
+
+def forget_pending(uuid):
+    pending = read_json(PENDING_LINKS, {})
+    if pending.pop(uuid, None) is not None:
+        write_json(PENDING_LINKS, pending)
+
+
+def public_grants():
+    return {
+        uuid: {"module_id": grant["module_id"], "changed_at": grant["changed_at"]}
+        for uuid, grant in read_json(GRANTS, {}).items()
+    }
+
+
+def dump_links():
+    with lock():
+        write_json(BACKUP_LINKS, read_json(PENDING_LINKS, {}) | public_grants())
 
 
 def removed_consumer(data):
@@ -301,11 +336,12 @@ def removed_consumer(data):
     if not MODULE_PATTERN.fullmatch(module_id):
         return
     with lock(), redis() as rdb:
-        current = rdb.hget(f"module/{module_id}/environment", "MODULE_UUID")
-        grants = read_json(GRANTS, {})
-        remaining = {uuid: grant for uuid, grant in grants.items() if grant["module_id"] != module_id or uuid == current}
-        if remaining != grants:
-            write_json(GRANTS, remaining)
+        current = rdb.hget("cluster/module_uuid", module_id)
+        for path in (GRANTS, PENDING_LINKS):
+            grants = read_json(path, {})
+            remaining = {uuid: grant for uuid, grant in grants.items() if grant["module_id"] != module_id or uuid == current}
+            if remaining != grants:
+                write_json(path, remaining)
 
 
 def health():
@@ -318,7 +354,8 @@ def health():
 
 def configuration():
     policy = read_json(POLICY, {})
-    grants = read_json(GRANTS, {})
+    grants = public_grants()
+    pending = read_json(PENDING_LINKS, {})
     status = health()
     with redis() as rdb:
         endpoint = rdb.hgetall(SERVICE_KEY)
@@ -327,8 +364,12 @@ def configuration():
         "configured": bool(endpoint), "host": endpoint.get("host"), "port": endpoint.get("port"),
         "tls_name": policy.get("tls_name"), "certificate_expiry": policy.get("certificate_expiry"),
         "consumers": [
-            {"module_uuid": uuid, "module_id": grant["module_id"], "changed_at": grant["changed_at"]}
+            {"module_uuid": uuid, **grant}
             for uuid, grant in sorted(grants.items())
+        ],
+        "pending_consumers": [
+            {"module_uuid": uuid, **grant}
+            for uuid, grant in sorted(pending.items()) if uuid not in grants
         ],
         "health": {key: status.get(key) for key in (
             "ready", "stale", "engine_version", "database_version", "signature_age_seconds", "probe_error", "update",
@@ -365,6 +406,10 @@ def restore(clone):
             # The inherited clone finalizer may restore service enablement.
             # Without a policy the gateway has no listener until new TLS is installed.
             POLICY.unlink(missing_ok=True)
+            PENDING_LINKS.unlink(missing_ok=True)
+        elif BACKUP_LINKS.exists():
+            BACKUP_LINKS.replace(PENDING_LINKS)
+        BACKUP_LINKS.unlink(missing_ok=True)
         systemctl("enable", "--now", "freshclam.timer", "scanner-discovery.timer")
         if POLICY.exists():
             systemctl("enable", "clamav.service")

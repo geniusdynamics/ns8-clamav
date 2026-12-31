@@ -4,7 +4,6 @@ import hashlib
 import http.client
 import ipaddress
 import json
-import os
 from pathlib import Path
 import secrets
 import socket
@@ -20,7 +19,7 @@ from fixtures import EICAR, message
 def command(*args, data=None, check=True, report_error=True, timeout=300):
     result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=timeout)
     if check and result.returncode:
-        detail = result.stderr[-2500:] if report_error else "protected action failed"
+        detail = (result.stderr[-1500:] + result.stdout[-1000:]) if report_error else "protected action failed"
         raise AssertionError(f"{args[:4]} failed ({result.returncode}): {detail}")
     return result
 
@@ -36,7 +35,7 @@ def module(id_, *args, **kwargs):
 
 
 def install(image):
-    return json.loads(command("add-module", image, "1", timeout=540).stdout)["module_id"]
+    return task("cluster/add-module", {"image": image, "node": 1})["module_id"]
 
 
 def wait_for(call, check, seconds, description):
@@ -164,6 +163,13 @@ def main(image, directory):
             task(f"module/{primary}/revoke-scan-consumer", {"consumer_module_uuid": second_uuid})
         assert scan(first, first_ca, rotated)[0] == 401
         assert scan(first, first_ca, other)[0] == 200
+        attempt = module(secondary, "api-cli", "run", f"module/{primary}/authorize-scan-consumer",
+                         "--data", "-", data=json.dumps({
+                             "consumer_module_id": secondary,
+                             "consumer_module_uuid": second_uuid,
+                             "grant_secret": {"token_sha256": verifier},
+                         }), check=False)
+        assert attempt.returncode != 0, "A consumer must not be able to self-authorize"
         assert all(value not in json.dumps(configuration(primary)) + json.dumps(discovery(primary))
                    for value in (verifier, old, other))
         metrics = module(primary, "export-metrics").stdout
@@ -171,6 +177,14 @@ def main(image, directory):
         assert all(value not in metrics for value in (old, other, consumer_uuid, str(EICAR)))
         assert module(primary, "stat", "-c", "%a", "grants.json").stdout.strip() == "600"
         print("Official engine: clean and EICAR; distinct grants, rotation, revocation and redacted metrics")
+
+        # Fresh repositories have no stable release to upgrade from. Force
+        # the installed image through NS8's real update path to check hooks.
+        task("cluster/update-module", {"module_url": image, "instances": [primary], "force": True})
+        wait_for(lambda: configuration(primary)["health"], lambda health: health["ready"], 75,
+                 "scanner did not recover after NS8 update")
+        assert scan(first, first_ca, other)[0] == 200 and scan(first, first_ca, rotated)[0] == 401
+        print("NS8 update restarted the provider with its original policy and active grants")
 
         clone = task("cluster/clone-module", {"module": primary, "node": 1, "replace": False})["module_id"]
         modules.append(clone)
@@ -188,7 +202,7 @@ def main(image, directory):
         backup = task("cluster/add-backup", {"name": "ClamAV CI", "instances": [primary],
             "repository": repository, "schedule": "daily", "retention": 1, "enabled": True})["id"]
         task("cluster/run-backup", {"id": backup})
-        path = f"{primary}/{uuid(primary)}"
+        path = f"clamav/{uuid(primary)}"
         snapshots = task("cluster/read-backup-snapshots", {"repository": repository, "path": path})
         assert snapshots
         command("remove-module", "--no-preserve", primary, timeout=360)
@@ -200,6 +214,7 @@ def main(image, directory):
         modules.append(restored)
         restored_config = configuration(restored)
         assert restored_config["configured"] and not restored_config["consumers"]
+        assert [item["module_uuid"] for item in restored_config["pending_consumers"]] == [consumer_uuid]
         assert scan(restored_config, first_ca, other)[0] == 401
         grant(restored, secondary, second_uuid, old)
         wait_for(lambda: configuration(restored)["health"], lambda health: health["ready"], 210,

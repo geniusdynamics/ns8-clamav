@@ -59,6 +59,26 @@
               </NsButton>
             </li>
           </ul>
+          <template
+            v-if="config.pending_consumers && config.pending_consumers.length"
+          >
+            <h4>{{ $t("scanner.pending_consumers") }}</h4>
+            <ul class="mg-bottom">
+              <li
+                v-for="consumer in config.pending_consumers"
+                :key="consumer.module_uuid"
+              >
+                <strong>{{ consumer.module_id }}</strong>
+                <NsButton
+                  kind="ghost"
+                  :disabled="busy"
+                  @click="select(consumer)"
+                >
+                  {{ $t("scanner.reauthorize") }}
+                </NsButton>
+              </li>
+            </ul>
+          </template>
           <p class="mg-bottom">{{ $t("scanner.verifier_help") }}</p>
           <cv-form @submit.prevent="grant">
             <NsTextInput

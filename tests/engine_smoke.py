@@ -12,12 +12,13 @@ import secrets
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 
-from clamav_scanner import Clamd, Gateway, MAX_BYTES, read_json, write_json
+from clamav_scanner import Clamd, Gateway, MAX_BYTES, RequestError, read_json, verdict, write_json
 from fixtures import EICAR, limited_archive, message
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,6 +124,20 @@ def run(directory, offline):
             ], cwd=directory)
             wait_for(lambda: read_json(directory / "scanner-health.json", {}).get("ready"), 75,
                      "gateway did not observe freshly loaded signatures and a probe scan")
+            # Read the official daemon's real early quota reply, on the
+            # isolated fixture socket. No oversized data has to be sent.
+            with socket.socket(socket.AF_UNIX) as engine:
+                engine.settimeout(3)
+                engine.connect(str(socket_dir / "clamd.sock"))
+                engine.sendall(b"zINSTREAM\0" + struct.pack(">I", MAX_BYTES + 1))
+                reply = engine.makefile("rb").read(1024)
+                assert reply == b"INSTREAM size limit exceeded. ERROR\0", reply
+                try:
+                    verdict(reply[:-1])
+                except RequestError as error:
+                    assert error.status == 413
+                else:
+                    raise AssertionError("daemon quota violation returned a verdict")
             clean = ("clean", 200)
             infected = ("infected", 200)
             unauth = ("unauthorized", 401)

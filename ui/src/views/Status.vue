@@ -12,12 +12,15 @@
         />
         <NsTile v-if="config" class="mg-bottom">
           <h3>{{ $t("scanner.health") }}</h3>
-          <NsTag :kind="health.ready ? 'green' : 'red'">
-            {{ $t(health.ready ? "scanner.ready" : "scanner.unavailable") }}
-          </NsTag>
-          <NsTag v-if="health.stale" kind="warm-gray">{{
-            $t("scanner.stale")
-          }}</NsTag>
+          <NsTag
+            :kind="health.ready ? 'green' : 'red'"
+            :label="$t(health.ready ? 'scanner.ready' : 'scanner.unavailable')"
+          />
+          <NsTag
+            v-if="health.stale"
+            kind="warm-gray"
+            :label="$t('scanner.stale')"
+          />
           <p>{{ endpoint || $t("status.not_configured") }}</p>
           <dl>
             <dt>{{ $t("scanner.engine_version") }}</dt>
