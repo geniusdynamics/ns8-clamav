@@ -105,6 +105,7 @@ def discovery(id_):
 
 def main(image, directory):
     modules = []
+    repository = None
     try:
         cluster = task("cluster/list-cluster-backup-endpoints")
         backup_url = cluster["endpoints"][0]["url"]
@@ -180,9 +181,14 @@ def main(image, directory):
 
         # Fresh repositories have no stable release to upgrade from. Force
         # the installed image through NS8's real update path to check hooks.
+        engine_invocation = ("systemctl", "--user", "show", "--property=InvocationID", "--value", "clamd.service")
+        before_update = module(primary, *engine_invocation).stdout.strip()
+        assert before_update
         task("cluster/update-module", {"module_url": image, "instances": [primary], "force": True})
         wait_for(lambda: configuration(primary)["health"], lambda health: health["ready"], 75,
                  "scanner did not recover after NS8 update")
+        after_update = module(primary, *engine_invocation).stdout.strip()
+        assert after_update and before_update != after_update, "NS8 update did not restart the engine"
         assert scan(first, first_ca, other)[0] == 200 and scan(first, first_ca, rotated)[0] == 401
         print("NS8 update restarted the provider with its original policy and active grants")
 
@@ -200,7 +206,8 @@ def main(image, directory):
             "name": "ClamAV CI", "provider": "cluster", "url": backup_url, "password": "", "parameters": {},
         })["id"]
         backup = task("cluster/add-backup", {"name": "ClamAV CI", "instances": [primary],
-            "repository": repository, "schedule": "daily", "retention": 1, "enabled": True})["id"]
+            "repository": repository, "schedule": "daily", "retention": 1, "enabled": True})
+        assert isinstance(backup, int)
         task("cluster/run-backup", {"id": backup})
         path = f"clamav/{uuid(primary)}"
         snapshots = task("cluster/read-backup-snapshots", {"repository": repository, "path": path})
@@ -230,6 +237,9 @@ def main(image, directory):
     finally:
         for id_ in reversed(modules):
             command("remove-module", "--no-preserve", id_, check=False, timeout=360)
+        if repository:
+            command("api-cli", "run", "cluster/remove-backup-repository", "--data", "-",
+                    data=json.dumps({"id": repository}), check=False)
 
 
 if __name__ == "__main__":
