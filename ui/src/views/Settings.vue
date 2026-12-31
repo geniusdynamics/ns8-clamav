@@ -1,446 +1,197 @@
-<!--
-  Copyright (C) 2022 Nethesis S.r.l.
-  SPDX-License-Identifier: GPL-3.0-or-later
--->
 <template>
   <cv-grid fullWidth>
     <cv-row>
-      <cv-column class="page-title">
-        <h2>{{ $t("settings.title") }}</h2>
-      </cv-column>
-    </cv-row>
-    <cv-row v-if="error.getConfiguration">
       <cv-column>
+        <h2 class="mg-bottom">{{ $t("settings.title") }}</h2>
         <NsInlineNotification
+          v-if="taskError"
           kind="error"
-          :title="$t('action.get-configuration')"
-          :description="error.getConfiguration"
+          :title="$t('error.error')"
+          :description="taskError"
           :showCloseButton="false"
         />
-      </cv-column>
-    </cv-row>
-    <cv-row>
-      <cv-column>
-        <cv-tile light>
-          <cv-form @submit.prevent="configureModule">
-            <cv-text-input
-              :label="$t('settings.kickstart_fqdn')"
-              placeholder="kickstart.example.org"
-              v-model.trim="host"
+        <NsTile v-if="config" class="mg-bottom">
+          <h3>{{ $t("scanner.endpoint_policy") }}</h3>
+          <p v-if="endpoint" class="mg-bottom">{{ endpoint }}</p>
+          <p v-if="config.certificate_expiry">
+            {{ $t("scanner.expires", { date: config.certificate_expiry }) }}
+          </p>
+          <p class="mg-bottom">{{ $t("scanner.stage_certificate") }}</p>
+          <cv-form @submit.prevent="save">
+            <NsTextInput
+              v-for="field in policyFields"
+              :key="field"
+              v-model.trim="policy[field]"
+              :ref="field"
+              :label="$t('scanner.' + field)"
+              :invalid-message="fieldErrors[field]"
+              :disabled="busy"
               class="mg-bottom"
-              :invalid-message="$t(error.host)"
-              :disabled="loading.getConfiguration || loading.configureModule"
-              ref="host"
-            >
-            </cv-text-input>
-            <NsToggle
-              value="letsEncrypt"
-              :label="core.$t('apps_lets_encrypt.request_https_certificate')"
-              v-model="isLetsEncryptEnabled"
-              :disabled="stillLoading"
-              class="mg-bottom"
-            >
-              <template #tooltip>
-                <div class="mg-bottom-sm">
-                  {{ core.$t("apps_lets_encrypt.lets_encrypt_tips") }}
-                </div>
-                <div class="mg-bottom-sm">
-                  <cv-link @click="goToCertificates">
-                    {{ core.$t("apps_lets_encrypt.go_to_tls_certificates") }}
-                  </cv-link>
-                </div>
-              </template>
-              <template slot="text-left">{{
-                $t("settings.disabled")
-              }}</template>
-              <template slot="text-right">{{
-                $t("settings.enabled")
-              }}</template>
-            </NsToggle>
-            <cv-row
-              v-if="isLetsEncryptCurrentlyEnabled && !isLetsEncryptEnabled"
-            >
-              <cv-column>
-                <NsInlineNotification
-                  kind="warning"
-                  :title="
-                    core.$t('apps_lets_encrypt.lets_encrypt_disabled_warning')
-                  "
-                  :description="
-                    core.$t(
-                      'apps_lets_encrypt.lets_encrypt_disabled_warning_description',
-                      {
-                        node: this.status.node_ui_name
-                          ? this.status.node_ui_name
-                          : this.status.node,
-                      }
-                    )
-                  "
-                  :showCloseButton="false"
-                />
-              </cv-column>
-            </cv-row>
-            <cv-toggle
-              value="httpToHttps"
-              :label="$t('settings.http_to_https')"
-              v-model="isHttpToHttpsEnabled"
-              :disabled="loading.getConfiguration || loading.configureModule"
-              class="mg-bottom"
-            >
-              <template slot="text-left">{{
-                $t("settings.disabled")
-              }}</template>
-              <template slot="text-right">{{
-                $t("settings.enabled")
-              }}</template>
-            </cv-toggle>
-            <!-- advanced options -->
-            <cv-accordion ref="accordion" class="maxwidth mg-bottom">
-              <cv-accordion-item :open="toggleAccordion[0]">
-                <template slot="title">{{ $t("settings.advanced") }}</template>
-                <template slot="content"> </template>
-              </cv-accordion-item>
-            </cv-accordion>
-            <cv-row v-if="error.configureModule">
-              <cv-column>
-                <NsInlineNotification
-                  kind="error"
-                  :title="$t('action.configure-module')"
-                  :description="error.configureModule"
-                  :showCloseButton="false"
-                />
-              </cv-column>
-            </cv-row>
-            <cv-row v-if="error.getStatus">
-              <cv-column>
-                <NsInlineNotification
-                  kind="error"
-                  :title="$t('action.get-status')"
-                  :description="error.getStatus"
-                  :showCloseButton="false"
-                />
-              </cv-column>
-            </cv-row>
-            <cv-row v-if="validationErrorDetails.length">
-              <cv-column>
-                <NsInlineNotification
-                  kind="error"
-                  :title="
-                    core.$t('apps_lets_encrypt.cannot_obtain_certificate')
-                  "
-                  :showCloseButton="false"
-                >
-                  <template #description>
-                    <div class="flex flex-col gap-2">
-                      <div
-                        v-for="(detail, index) in validationErrorDetails"
-                        :key="index"
-                      >
-                        {{ detail }}
-                      </div>
-                    </div>
-                  </template>
-                </NsInlineNotification>
-              </cv-column>
-            </cv-row>
-            <NsButton
-              kind="primary"
-              :icon="Save20"
-              :loading="loading.configureModule"
-              :disabled="loading.getConfiguration || loading.configureModule"
-              >{{ $t("settings.save") }}</NsButton
-            >
+              required
+            />
+            <NsButton type="submit" :disabled="busy">
+              {{ $t("settings.save") }}
+            </NsButton>
           </cv-form>
-        </cv-tile>
+        </NsTile>
+        <NsTile v-if="config">
+          <h3>{{ $t("scanner.authorized_consumers") }}</h3>
+          <p v-if="!config.consumers.length" class="mg-bottom">
+            {{ $t("scanner.no_consumers") }}
+          </p>
+          <ul class="mg-bottom">
+            <li
+              v-for="consumer in config.consumers"
+              :key="consumer.module_uuid"
+            >
+              <strong>{{ consumer.module_id }}</strong> ({{
+                consumer.module_uuid
+              }})
+              <NsButton kind="ghost" :disabled="busy" @click="select(consumer)">
+                {{ $t("scanner.rotate") }}
+              </NsButton>
+              <NsButton
+                kind="danger--ghost"
+                :disabled="busy"
+                @click="revoke = consumer"
+              >
+                {{ $t("scanner.revoke") }}
+              </NsButton>
+            </li>
+          </ul>
+          <p class="mg-bottom">{{ $t("scanner.verifier_help") }}</p>
+          <cv-form @submit.prevent="grant">
+            <NsTextInput
+              v-for="field in grantFields"
+              :key="field"
+              v-model.trim="binding[field]"
+              :ref="field"
+              :label="$t('scanner.' + field)"
+              :invalid-message="fieldErrors[field]"
+              :disabled="busy"
+              :type="field === 'token_sha256' ? 'password' : 'text'"
+              autocomplete="off"
+              class="mg-bottom"
+              required
+            />
+            <NsButton type="submit" :disabled="busy">
+              {{ $t("scanner.authorize_or_rotate") }}
+            </NsButton>
+          </cv-form>
+        </NsTile>
+        <NsDangerDeleteModal
+          v-if="revoke"
+          :name="revoke.module_id"
+          :title="$t('scanner.revoke')"
+          :description="
+            $t('scanner.revoke_description', { name: revoke.module_id })
+          "
+          :cancel-label="core.$t('common.cancel')"
+          :delete-label="$t('scanner.revoke')"
+          :loading="busy"
+          @hide="revoke = null"
+          @confirmDelete="revokeConsumer"
+        />
       </cv-column>
     </cv-row>
   </cv-grid>
 </template>
 
 <script>
-import to from "await-to-js";
-import { mapState } from "vuex";
-import {
-  QueryParamService,
-  UtilService,
-  TaskService,
-  IconService,
-  PageTitleService,
-} from "@nethserver/ns8-ui-lib";
+import scannerPage from "@/scanner-page";
+
+const policyFields = ["tls_name", "max_bytes", "warning_hours", "hard_hours"];
+const grantFields = [
+  "consumer_module_id",
+  "consumer_module_uuid",
+  "token_sha256",
+];
 
 export default {
   name: "Settings",
-  mixins: [
-    TaskService,
-    IconService,
-    UtilService,
-    QueryParamService,
-    PageTitleService,
-  ],
-  pageTitle() {
-    return this.$t("settings.title") + " - " + this.appName;
-  },
-  data() {
-    return {
-      q: {
-        page: "settings",
-      },
-      status: {},
-      validationErrorDetails: [],
-      urlCheckInterval: null,
-      host: "",
-      isLetsEncryptEnabled: false,
-      isLetsEncryptCurrentlyEnabled: false,
-      isHttpToHttpsEnabled: true,
-      loading: {
-        getConfiguration: false,
-        configureModule: false,
-        getStatus: false,
-      },
-      error: {
-        getConfiguration: "",
-        configureModule: "",
-        host: "",
-        lets_encrypt: "",
-        http2https: "",
-        getStatus: false,
-      },
-    };
-  },
-  computed: {
-    ...mapState(["instanceName", "core", "appName"]),
-    stillLoading() {
-      return (
-        this.loading.getConfiguration ||
-        this.loading.configureModule ||
-        this.loading.getStatus
-      );
+  mixins: [scannerPage],
+  data: () => ({
+    policyFields,
+    grantFields,
+    policy: {
+      tls_name: "",
+      max_bytes: "10485760",
+      warning_hours: "24",
+      hard_hours: "72",
     },
-  },
+    binding: {
+      consumer_module_id: "",
+      consumer_module_uuid: "",
+      token_sha256: "",
+    },
+    revoke: null,
+  }),
   created() {
-    this.getConfiguration();
-    this.getStatus();
-  },
-  beforeRouteEnter(to, from, next) {
-    next((vm) => {
-      vm.watchQueryData(vm);
-      vm.urlCheckInterval = vm.initUrlBindingForApp(vm, vm.q.page);
-    });
-  },
-  beforeRouteLeave(to, from, next) {
-    clearInterval(this.urlCheckInterval);
-    next();
+    this.refresh();
   },
   methods: {
-    goToCertificates() {
-      this.core.$router.push("/settings/tls-certificates");
-    },
-    async getStatus() {
-      this.loading.getStatus = true;
-      this.error.getStatus = "";
-      const taskAction = "get-status";
-      const eventId = this.getUuid();
-      // register to task error
-      this.core.$root.$once(
-        `${taskAction}-aborted-${eventId}`,
-        this.getStatusAborted
-      );
-      // register to task completion
-      this.core.$root.$once(
-        `${taskAction}-completed-${eventId}`,
-        this.getStatusCompleted
-      );
-      const res = await to(
-        this.createModuleTaskForApp(this.instanceName, {
-          action: taskAction,
-          extra: {
-            title: this.$t("action." + taskAction),
-            isNotificationHidden: true,
-            eventId,
-          },
-        })
-      );
-      const err = res[0];
-      if (err) {
-        console.error(`error creating task ${taskAction}`, err);
-        this.error.getStatus = this.getErrorMessage(err);
-        this.loading.getStatus = false;
-        return;
-      }
-    },
-    getStatusAborted(taskResult, taskContext) {
-      console.error(`${taskContext.action} aborted`, taskResult);
-      this.error.getStatus = this.$t("error.generic_error");
-      this.loading.getStatus = false;
-    },
-    getStatusCompleted(taskContext, taskResult) {
-      this.status = taskResult.output;
-      this.loading.getStatus = false;
-    },
-    async getConfiguration() {
-      this.loading.getConfiguration = true;
-      this.error.getConfiguration = "";
-      const taskAction = "get-configuration";
-      const eventId = this.getUuid();
-
-      // register to task error
-      this.core.$root.$once(
-        `${taskAction}-aborted-${eventId}`,
-        this.getConfigurationAborted
-      );
-
-      // register to task completion
-      this.core.$root.$once(
-        `${taskAction}-completed-${eventId}`,
-        this.getConfigurationCompleted
-      );
-
-      const res = await to(
-        this.createModuleTaskForApp(this.instanceName, {
-          action: taskAction,
-          extra: {
-            title: this.$t("action." + taskAction),
-            isNotificationHidden: true,
-            eventId,
-          },
-        })
-      );
-      const err = res[0];
-
-      if (err) {
-        console.error(`error creating task ${taskAction}`, err);
-        this.error.getConfiguration = this.getErrorMessage(err);
-        this.loading.getConfiguration = false;
-        return;
-      }
-    },
-    getConfigurationAborted(taskResult, taskContext) {
-      console.error(`${taskContext.action} aborted`, taskResult);
-      this.error.getConfiguration = this.$t("error.generic_error");
-      this.loading.getConfiguration = false;
-    },
-    getConfigurationCompleted(taskContext, taskResult) {
-      const config = taskResult.output;
-      this.host = config.host;
-      this.isLetsEncryptEnabled = config.lets_encrypt;
-      this.isLetsEncryptCurrentlyEnabled = config.lets_encrypt;
-      this.isHttpToHttpsEnabled = config.http2https;
-
-      this.loading.getConfiguration = false;
-      this.focusElement("host");
-    },
-    validateConfigureModule() {
-      this.clearErrors(this);
-      this.validationErrorDetails = [];
-
-      let isValidationOk = true;
-      if (!this.host) {
-        this.error.host = "common.required";
-
-        if (isValidationOk) {
-          this.focusElement("host");
-        }
-        isValidationOk = false;
-      }
-      return isValidationOk;
-    },
-    configureModuleValidationFailed(validationErrors) {
-      this.loading.configureModule = false;
-      let focusAlreadySet = false;
-      for (const validationError of validationErrors) {
-        const param = validationError.parameter;
-        if (validationError.details) {
-          // show inline error notification with details
-          this.validationErrorDetails = validationError.details
-            .split("\n")
-            .filter((detail) => detail.trim() !== "");
-        } else {
-          // set i18n error message
-          this.error[param] = this.$t("settings." + validationError.error);
-          if (!focusAlreadySet) {
-            this.focusElement(param);
-            focusAlreadySet = true;
-          }
+    async refresh() {
+      await this.readConfiguration();
+      if (this.config) {
+        for (const field of policyFields) {
+          this.policy[field] = String(this.config[field] || "");
         }
       }
     },
-    async configureModule() {
-      this.error.test_imap = false;
-      this.error.test_smtp = false;
-      const isValidationOk = this.validateConfigureModule();
-      if (!isValidationOk) {
+    async save() {
+      const data = { tls_name: this.policy.tls_name };
+      for (const field of policyFields.slice(1)) {
+        if (!/^\d+$/.test(this.policy[field])) {
+          this.$set(this.fieldErrors, field, this.$t("scanner.whole_number"));
+          this.focusElement(field);
+          return;
+        }
+        data[field] = Number(this.policy[field]);
+      }
+      if (await this.runScannerTask("configure-module", data)) {
+        await this.refresh();
+      }
+    },
+    select(consumer) {
+      this.binding.consumer_module_id = consumer.module_id;
+      this.binding.consumer_module_uuid = consumer.module_uuid;
+      this.binding.token_sha256 = "";
+      this.focusElement("token_sha256");
+    },
+    async grant() {
+      const { consumer_module_id, consumer_module_uuid, token_sha256 } =
+        this.binding;
+      if (!/^[a-f0-9]{64}$/.test(token_sha256)) {
+        this.$set(
+          this.fieldErrors,
+          "token_sha256",
+          this.$t("scanner.invalid_verifier")
+        );
+        this.focusElement("token_sha256");
         return;
       }
-
-      this.loading.configureModule = true;
-      const taskAction = "configure-module";
-      const eventId = this.getUuid();
-
-      // register to task error
-      this.core.$root.$once(
-        `${taskAction}-aborted-${eventId}`,
-        this.configureModuleAborted
-      );
-
-      // register to task validation
-      this.core.$root.$once(
-        `${taskAction}-validation-failed-${eventId}`,
-        this.configureModuleValidationFailed
-      );
-
-      // register to task completion
-      this.core.$root.$once(
-        `${taskAction}-completed-${eventId}`,
-        this.configureModuleCompleted
-      );
-      const res = await to(
-        this.createModuleTaskForApp(this.instanceName, {
-          action: taskAction,
-          data: {
-            host: this.host,
-            lets_encrypt: this.isLetsEncryptEnabled,
-            http2https: this.isHttpToHttpsEnabled,
-          },
-          extra: {
-            title: this.$t("settings.instance_configuration", {
-              instance: this.instanceName,
-            }),
-            description: this.$t("settings.configuring"),
-            eventId,
-          },
+      this.binding.token_sha256 = "";
+      if (
+        await this.runScannerTask("authorize-scan-consumer", {
+          consumer_module_id,
+          consumer_module_uuid,
+          grant_secret: { token_sha256 },
         })
-      );
-      const err = res[0];
-
-      if (err) {
-        console.error(`error creating task ${taskAction}`, err);
-        this.error.configureModule = this.getErrorMessage(err);
-        this.loading.configureModule = false;
-        return;
+      ) {
+        await this.readConfiguration();
       }
     },
-    configureModuleAborted(taskResult, taskContext) {
-      console.error(`${taskContext.action} aborted`, taskResult);
-      this.error.configureModule = this.$t("error.generic_error");
-      this.loading.configureModule = false;
-    },
-    configureModuleCompleted() {
-      this.loading.configureModule = false;
-
-      // reload configuration
-      this.getConfiguration();
+    async revokeConsumer() {
+      const consumer_module_uuid = this.revoke.module_uuid;
+      this.revoke = null;
+      if (
+        await this.runScannerTask("revoke-scan-consumer", {
+          consumer_module_uuid,
+        })
+      ) {
+        await this.readConfiguration();
+      }
     },
   },
 };
 </script>
-
-<style scoped lang="scss">
-@import "../styles/carbon-utils";
-.mg-bottom {
-  margin-bottom: $spacing-06;
-}
-
-.maxwidth {
-  max-width: 38rem;
-}
-</style>
