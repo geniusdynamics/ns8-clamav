@@ -1,172 +1,118 @@
-# ns8-kickstart
+# ClamAV for NethServer 8
 
-This is a template module for [NethServer 8](https://github.com/NethServer/ns8-core).
-To start a new module from it:
+ClamAV provides a standalone malware scanner for NS8 mail providers. Each
+instance reserves one TCP port and listens on its node's WireGuard address
+only. It accepts HTTPS `POST /v1/scan` with a separate bearer credential per
+consumer. No Traefik route or public firewall opening is installed. The
+official Cisco Talos ClamAV image runs rootless; its engine only accepts
+connections through a private Unix socket.
 
-1. Click on [Use this template](https://github.com/NethServer/ns8-kickstart/generate).
-   Name your repo with `ns8-` prefix (e.g. `ns8-mymodule`). 
-   Do not end your module name with a number, like ~~`ns8-baaad2`~~!
+## Install and configure
 
-1. Clone the repository, enter the cloned directory and
-   [configure your GIT identity](https://git-scm.com/book/en/v2/Getting-Started-First-Time-Git-Setup#_your_identity)
+Install the ClamAV application through the Software Center when available,
+or install an explicitly selected test image on a disposable NS8 node:
 
-1. Rename some references inside the repo:
+```bash
+add-module ghcr.io/geniusdynamics/clamav:feat-scanner-provider-qualification 1
+```
+
+1. Prepare a certificate for the node's WireGuard IP (IP SAN) or for a
+   private DNS name resolving **only** to that address. Use a CA trusted by
+   the actual consumer container. The gateway starts without a listener or
+   consumer grants until configured.
+2. Stage the certificate chain, private key, and trusted CA certificate
+   on the provider node. From a privileged node shell, using the instance
+   ID returned by install, place the files through stdin:
+
+   ```bash
+   provider=clamav1
+   runagent -m "$provider" sh -c 'umask 077; mkdir -p incoming-tls; cat > incoming-tls/fullchain.pem' < fullchain.pem
+   runagent -m "$provider" sh -c 'umask 077; cat > incoming-tls/privkey.pem' < privkey.pem
+   runagent -m "$provider" sh -c 'umask 077; cat > incoming-tls/ca.pem' < ca.pem
    ```
-   modulename=$(basename $(pwd) | sed 's/^ns8-//') &&
-   git mv imageroot/systemd/user/kickstart.service imageroot/systemd/user/${modulename}.service &&
-   git mv imageroot/systemd/user/kickstart-app.service imageroot/systemd/user/${modulename}-app.service && 
-   git mv tests/kickstart.robot tests/${modulename}.robot &&
-   sed -i "s/kickstart/${modulename}/g" $(find .github/ * -type f) &&
-   git commit -a -m "Repository initialization"
-   ```
 
-1. Edit this `README.md` file, by replacing this section with your module
-   description
+3. In **Settings**, enter the TLS name and save. The action checks the key,
+   name, chain, expiry, and HTTPS handshake before publishing the endpoint.
+   It consumes staged files on success. To rotate the certificate, stage all
+   three replacement files and save again. For a private CA, install trust on
+   the consumer before changing the provider certificate. The same operation
+   can run through `api-cli run module/$provider/configure-module --data -`
+   with `{"tls_name":"clamav.mesh.example.org"}` on stdin.
+4. Check **Status** for the active endpoint and loaded definition version
+   and age. Initial download/loading can take several minutes. No usable
+   definition probe or definitions beyond the hard age means the scan
+   endpoint returns `503`. A failed FreshClam update is shown separately
+   from definitions already loaded in the daemon.
 
-1. Adjust `.github/workflows` to your needs. `clean-registry.yml` might
-   need the proper list of image names to work correctly. Unused workflows
-   can be disabled from the GitHub Actions interface.
+## Grant, rotate or revoke a consumer
 
-1. Commit and push your local changes
+Generate a distinct 32-byte random URL-safe unpadded value for each
+provider/consumer pair and protect it like a password. The provider receives
+only the lowercase SHA-256 of the ASCII bearer text. Use **Settings →
+Authorized consumers**, entering the installed module ID, UUID and verifier.
+Put the original bearer only in the consumer's protected write-only setting.
 
-## Install
-
-Instantiate the module with:
-
-    add-module ghcr.io/nethserver/kickstart:latest 1
-
-The output of the command will return the instance name.
-Output example:
-
-    {"module_id": "kickstart1", "image_name": "kickstart", "image_url": "ghcr.io/nethserver/kickstart:latest"}
-
-## Configure
-
-Let's assume that the mattermost instance is named `kickstart1`.
-
-Launch `configure-module`, by setting the following parameters:
-- `host`: a fully qualified domain name for the application
-- `http2https`: enable or disable HTTP to HTTPS redirection (true/false)
-- `lets_encrypt`: enable or disable Let's Encrypt certificate (true/false)
-
-
-Example:
-
-```
-api-cli run configure-module --agent module/kickstart1 --data - <<EOF
-{
-  "host": "kickstart.domain.com",
-  "http2https": true,
-  "lets_encrypt": false
-}
-EOF
+```bash
+umask 077
+python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > consumer.token
+sha256sum consumer.token
 ```
 
-The above command will:
-- start and configure the kickstart instance
-- configure a virtual host for trafik to access the instance
+The V1 API action `authorize-scan-consumer` takes `consumer_module_id`,
+`consumer_module_uuid`, and `token_sha256`. New CLI and UI clients should
+nest the verifier as `{"grant_secret":{"token_sha256":"…"}}` alongside the
+two identity fields, so NS8 masks it before task execution. The provider
+accepts the V1 flat spelling as well and removes it from task context at
+action entry. NS8 queues the verifier to dispatch the action; do not submit
+the actual token or private key through any provider task. Avoid putting
+the verifier in shell arguments.
 
-## Get the configuration
-You can retrieve the configuration with
+Rotate by granting the same UUID a new verifier, then installing the
+matching bearer on the consumer. The old bearer stops working immediately;
+unrelated consumers still work. Revoke through Settings or
+`revoke-scan-consumer` with `{"consumer_module_uuid":"…"}`; repeating
+revocation is safe.
 
-```
-api-cli run get-configuration --agent module/kickstart1
-```
+## Back up, restore, move and remove
 
-## Uninstall
+- NS8 backups include intended policy, owner-only TLS, and optional
+  administrator-managed signatures in `state/local-signatures`. Use
+  `.ndb`, `.hdb`, `.hsb`, or `.ldb` (up to 1 MiB per file), then restart
+  `clamd.service`. Backups exclude grants, downloaded definitions, caches
+  and scanner health. Protect access to the encrypted backup repository.
+- Restore always requires grants to be reauthorized. The original TLS
+  material and policy are usable when the identity still matches the
+  destination WireGuard address; otherwise stage new TLS and configure
+  before the destination advertises. FreshClam rebuilds official definitions.
+- Clones require fresh TLS and explicit grants. A move implemented by NS8 as
+  clone-and-replace also drops live access; install destination TLS and
+  reauthorize consumers. Expect temporary deferrals on mandatory links.
+- Before removing a provider, review **Authorized consumers** and repoint
+  consumers. Removing an instance removes its discovery record and grants.
+  An unavailable provider must continue to be treated as unavailable by
+  consumers that still reference it.
 
-To uninstall the instance:
+## Diagnose and verify
 
-    remove-module --no-preserve kickstart1
-
-## Update
-
-To Update the instance:
-
-    api-cli run update-module --data '{"module_url":"ghcr.io/nethserver/kickstart:latest","instances":["kickstart1"],"force":true}'
-
-## Smarthost setting discovery
-
-Some configuration settings, like the smarthost setup, are not part of the
-`configure-module` action input: they are discovered by looking at some
-Redis keys.  To ensure the module is always up-to-date with the
-centralized [smarthost
-setup](https://nethserver.github.io/ns8-core/core/smarthost/) every time
-kickstart starts, the command `bin/discover-smarthost` runs and refreshes
-the `state/smarthost.env` file with fresh values from Redis.
-
-Furthermore if smarthost setup is changed when kickstart is already
-running, the event handler `events/smarthost-changed/10reload_services`
-restarts the main module service.
-
-See also the `systemd/user/kickstart.service` file.
-
-This setting discovery is just an example to understand how the module is
-expected to work: it can be rewritten or discarded completely.
-
-## Debug
-
-some CLI are needed to debug
-
-- The module runs under an agent that initiate a lot of environment variables (in /home/kickstart1/.config/state), it could be nice to verify them
-on the root terminal
-
-    `runagent -m kickstart1 env`
-
-- you can become runagent for testing scripts and initiate all environment variables
-  
-    `runagent -m kickstart1`
-
- the path become : 
-```
-    echo $PATH
-    /home/kickstart1/.config/bin:/usr/local/agent/pyenv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/usr/
+```bash
+api-cli run "module/$provider/get-configuration" --data '{}'
+api-cli run "module/$provider/list-service-providers" --data \
+  '{"service":"clamav-scan","transport":"tcp"}'
+runagent -m "$provider" systemctl --user status clamav.service clamd.service freshclam.service
+runagent -m "$provider" systemctl --user start freshclam.service
+runagent -m "$provider" export-metrics
 ```
 
-- if you want to debug a container or see environment inside
- `runagent -m kickstart1`
- ```
-podman ps
-CONTAINER ID  IMAGE                                      COMMAND               CREATED        STATUS        PORTS                    NAMES
-d292c6ff28e9  localhost/podman-pause:4.6.1-1702418000                          9 minutes ago  Up 9 minutes  127.0.0.1:20015->80/tcp  80b8de25945f-infra
-d8df02bf6f4a  docker.io/library/postgres:15.5-alpine3.19          --character-set-s...  9 minutes ago  Up 9 minutes  127.0.0.1:20015->80/tcp  postgresql-app
-9e58e5bd676f  docker.io/library/nginx:stable-alpine3.17  nginx -g daemon o...  9 minutes ago  Up 9 minutes  127.0.0.1:20015->80/tcp  kickstart-app
+See [the API and integration guide](docs/scanner.md) for scan semantics and
+reproducible clean, EICAR and limit fixtures. Unit tests and the pinned engine
+qualification can run without starting an NS8 VM:
+
+```bash
+PYTHONPATH=imageroot/pypkg python3 -m unittest discover -s tests -p 'test_*.py' -v
+PYTHONPATH=imageroot/pypkg python3 tests/engine_smoke.py --offline
+PYTHONPATH=imageroot/pypkg python3 tests/engine_smoke.py
 ```
 
-you can see what environment variable is inside the container
-```
-podman exec  kickstart-app env
-TERM=xterm
-container=podman
-NGINX_VERSION=1.24.0
-PKG_RELEASE=1
-NJS_VERSION=0.7.12
-NGINX_IMAGE=docker.io/nginx:stable-alpine3.17
-CONFIG_DATABASE_URI="postgresql://postgres:Nethesis,1234@127.0.0.1:5432/toto"
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-HOME=/root
-```
-
-you can run a shell inside the container
-
-```
-podman exec -ti   kickstart-app sh
-/ # 
-```
-## Testing
-
-Test the module using the `test-module.sh` script:
-
-
-    ./test-module.sh <NODE_ADDR> ghcr.io/nethserver/kickstart:latest
-
-The tests are made using [Robot Framework](https://robotframework.org/)
-
-## UI translation
-
-Translated with [Weblate](https://hosted.weblate.org/projects/ns8/).
-
-To setup the translation process:
-
-- add [GitHub Weblate app](https://docs.weblate.org/en/latest/admin/continuous.html#github-setup) to your repository
-- add your repository to [hosted.weblate.org]((https://hosted.weblate.org) or ask a NethServer developer to add it to ns8 Weblate project
+The last command requires outbound access to the official FreshClam service;
+the offline mode uses a harmless signature and test-only freshness metadata.
+Neither offline fixtures nor the test gateway are installed in NS8.

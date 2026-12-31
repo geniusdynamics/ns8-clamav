@@ -28,6 +28,17 @@ PROBE_MESSAGE = b"Subject: scanner health probe\r\n\r\nPlain text health probe.\
 TOKEN = re.compile(rb"(?i:Bearer) ([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])")
 HEADER = re.compile(rb"([A-Za-z0-9!#$%&'*+.^_`|~-]+):[ \t]*([\t\x20-\x7e]*)")
 VERSION = re.compile(rb"ClamAV ([\d.]+)/(\d+)/(.*)")
+# Exact cl_strerror messages in ClamAV 1.5.5. Infrastructure and unknown
+# errors must stay retryable so the consumer can use an equivalent standby.
+INCOMPLETE_REPLIES = {
+    b"stream: Exceeded time limit ERROR",
+    b"stream: Exceeded max recursion depth ERROR",
+    b"stream: Exceeded max scan size ERROR",
+    b"stream: Exceeded max scan files ERROR",
+    b"stream: Bad format or broken data ERROR",
+    b"stream: Can't unpack some data ERROR",
+    b"stream: Can't parse data ERROR",
+}
 REASONS = {
     400: "invalid_request", 401: "unauthorized", 404: "not_found",
     405: "method_not_allowed", 408: "request_timeout", 413: "too_large",
@@ -80,6 +91,10 @@ class RequestError(Exception):
         self.status = status
 
 
+class ClamdProtocolError(Exception):
+    """The daemon closed or exceeded its bounded reply without a verdict."""
+
+
 def verdict(reply):
     if reply == b"stream: OK":
         return "clean"
@@ -90,7 +105,9 @@ def verdict(reply):
         )):
             raise RequestError(422)
         return "infected"
-    if reply == b"INSTREAM size limit exceeded. ERROR" or reply.startswith(b"stream: ") and reply.endswith(b" ERROR"):
+    if reply == b"INSTREAM size limit exceeded. ERROR":
+        raise RequestError(413)
+    if reply in INCOMPLETE_REPLIES:
         raise RequestError(422)
     raise RequestError(503)
 
@@ -123,7 +140,10 @@ class Clamd:
                     await writer.drain()
                 writer.write(b"\0" * 4)
             await writer.drain()
-            reply = await reader.readuntil(b"\0")
+            try:
+                reply = await reader.readuntil(b"\0")
+            except (asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
+                raise ClamdProtocolError() from error
             if await reader.read(1):
                 raise RequestError(503)
             return reply[:-1]
@@ -265,7 +285,7 @@ class Gateway:
             try:
                 self.health = await asyncio.wait_for(self.clamd.probe(), 2.0)
                 self.checked_at = time.monotonic()
-            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, RequestError, ValueError):
+            except (OSError, asyncio.TimeoutError, ClamdProtocolError, RequestError, ValueError):
                 self.health = {**self.health, "probe_error": "probe_failed"}
                 self.checked_at = 0.0
             update = read_json(self.directory / "freshclam-status.json", {})
@@ -329,7 +349,7 @@ class Gateway:
                 status = 422
             except asyncio.TimeoutError:
                 status = 503
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, ClamdProtocolError):
                 status = 503
             if status != 200:
                 outcome = REASONS[status]
