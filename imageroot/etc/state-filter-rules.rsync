@@ -7,3 +7,5 @@
 - /state/scanner.lock
 - /state/scanner-health.json
 - /state/freshclam-status.json
+- /state/scanner-backup-links.json
+- /state/scanner-pending-links.json
